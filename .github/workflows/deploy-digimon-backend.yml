@@ -1,0 +1,80 @@
+name: Deploy Digimon API
+
+permissions:
+    id-token: write
+    contents: read
+
+on:
+  push:
+    branches:
+        -   main
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-2
+  TERRAFORM_DIR: infrastructure
+  LAMBDA_DIR: digimon-api
+
+jobs:
+  terraform:
+    name: Terraform Plan & Apply
+    runs-on: ubuntu-latest
+
+    steps:
+        -   name: Checkout Repo
+            uses: actions/checkout@v3
+
+        -   name: Setup Terraform
+            uses: hashicorp/setup-terraform@v2
+            with:
+                terraform_version: 1.7.0
+
+        -   name: Configure AWS Credentials
+            uses: aws-actions/configure-aws-credentials@v2
+            with:
+                role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+                aws-region: ${{ env.AWS_REGION }}
+
+        -   name: Terraform Init
+            working-directory: ${{ env.TERRAFORM_DIR }}
+            run: terraform init
+
+        -   name: Terraform Apply
+            working-directory: ${{ env.TERRAFORM_DIR }}
+            run: terraform apply -auto-approve
+
+  lambda:
+    name: Deploy Lambda
+    runs-on: ubuntu-latest
+    needs: terraform
+
+    steps:
+        -   name: Checkout Repo
+            uses: actions/checkout@v3                
+      
+        -   name: Configure AWS Credentials
+            uses: aws-actions/configure-aws-credentials@v2
+            with:
+                role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+                aws-region: ${{ env.AWS_REGION }}
+
+        -   name: Setup Node.js
+            uses: actions/setup-node@v3
+            with:
+                node-version: 20
+
+        -   name: Install Dependencies
+            working-directory: ${{ env.LAMBDA_DIR }}
+            run: npm ci
+
+        -   name: Build & Zip Lambda
+            working-directory: ${{ env.LAMBDA_DIR }}
+            run: |
+                npm run build
+                zip -r function.zip .
+
+        -   name: Deploy Lambda
+            run: |
+                aws lambda update-function-code \
+                    --function-name digimon-api \
+                    --zip-file fileb://digimon-api/function.zip
